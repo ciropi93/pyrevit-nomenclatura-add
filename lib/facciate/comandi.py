@@ -6,6 +6,8 @@
 - aggiorna: riapplica a ogni curtain wall selezionata il suo schema salvato (dopo averla
   stirata o cambiati i livelli); con Maiusc apre la finestra.
 """
+from __future__ import division
+
 import avviso as AV
 import avviso_wpf as AVW
 import memoria_finestre as MF

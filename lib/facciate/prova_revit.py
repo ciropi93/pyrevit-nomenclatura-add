@@ -15,6 +15,8 @@ un livello in piu' a 3500 mm se serve), applica lo schema e confronta cosa c'e' 
 cio' che dice ritmo.calcola: linee, segmenti tolti, montanti e tipo di ogni pannello.
 Ricarica i moduli a ogni chiamata, cosi' le modifiche al codice valgono senza ricaricare pyRevit.
 """
+from __future__ import division
+
 import os
 import tempfile
 import traceback

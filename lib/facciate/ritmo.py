@@ -24,6 +24,8 @@ Un *tratto* e' un pezzo della direzione: {"da", "a", "modulo", "pos" (posizione 
 "giro" (quale ripetizione del motivo), "piano" (righe: fascia fra due livelli), "resto"}.
 Misure in mm; colonne dall'inizio del muro, righe dal basso.
 """
+from __future__ import division
+
 import math
 
 MIGLIORE = u"migliore"

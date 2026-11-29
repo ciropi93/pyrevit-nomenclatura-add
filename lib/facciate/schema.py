@@ -13,6 +13,8 @@
 Le classi sono nomi liberi; "classi" dice quale tipo di Revit usa ognuna ("" = quello del tipo
 di facciata). In "celle" e "unioni" le posizioni sono quelle nel motivo (0 = primo modulo).
 """
+from __future__ import division
+
 import copy
 import json
 import re

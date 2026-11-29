@@ -3,6 +3,8 @@
 
 Gli schemi dell'utente stanno in %APPDATA%\\pyRevit\\CDVTools\\facciate\\schemi\\<nome>.json.
 """
+from __future__ import division
+
 import os
 
 from facciate import ritmo as R

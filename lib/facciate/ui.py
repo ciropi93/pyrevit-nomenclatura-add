@@ -6,6 +6,8 @@ Revit e nome), a destra il prospetto della facciata selezionata visto da fuori, 
 vere. La finestra non usa le API Revit: riceve le misure della facciata e i nomi dei tipi e
 ritorna lo schema; lo applica revit_facciata.
 """
+from __future__ import division
+
 import os
 
 import clr

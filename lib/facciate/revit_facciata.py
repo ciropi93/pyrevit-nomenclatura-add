@@ -14,6 +14,8 @@ Per ogni muro:
 Coordinate dello schema: x da sinistra guardando la facciata da fuori (lato verso cui punta
 wall.Orientation), y dal basso del muro; in mm.
 """
+from __future__ import division
+
 from System import Guid
 from Autodesk.Revit import DB
 

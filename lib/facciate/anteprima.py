@@ -5,6 +5,8 @@
 Coordinate in mm come ritmo.calcola: x lungo la facciata da sinistra (visto da fuori),
 y dal basso. Il disegno usa (sc, ox, oy): pixel = (ox + x*sc, oy - y*sc).
 """
+from __future__ import division
+
 from facciate import ritmo as R
 
 # colori fissi per le classi piu' comuni, poi a giro
