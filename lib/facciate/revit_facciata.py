@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Applica uno schema di facciata a curtain wall dritte (unico modulo con le API Revit).
+"""Applica uno schema di facciata a curtain wall dritte o curve (unico modulo con le API Revit).
 
 Per ogni muro:
 1. tipo "<nome dello schema> CDV" (schema.nome_tipo): copia del tipo di facciata con le
@@ -13,14 +13,16 @@ Per ogni muro:
    ritmo, e applicandolo si aggiornano anche quelle non selezionate (applica_coppie).
    Le facciate fatte prima lo avevano sul muro: si legge ancora (schema_salvato).
 
-Coordinate dello schema: x da sinistra guardando la facciata da fuori (lato verso cui punta
-wall.Orientation), y dal basso del muro; in mm.
+Coordinate dello schema: x da sinistra guardando la facciata da fuori, y dal basso del muro;
+in mm. Sulle facciate curve (arco, ellisse) x si misura lungo la linea di ubicazione
+(prospetto sviluppato) e "fuori" e' quello a meta' muro.
 """
 from __future__ import division
 
 from System import Guid
 from Autodesk.Revit import DB
 
+from facciate import percorso as P
 from facciate import ritmo as R
 from facciate import schema as S
 
@@ -116,22 +118,57 @@ def transazione(doc, nome, messaggi):
 
 
 # --- geometria del muro -------------------------------------------------------------
+ARCO = u"arco"
+ELLISSE = u"ellisse"
+CAMPIONI_ELLISSE = 256
+
+
+def normale_esterna(muro, curva, t=0.5):
+    """La normale verso fuori del muro nel punto di parametro normalizzato t: Z x tangente,
+    al contrario se il muro e' girato (visto in Revit con la faccia esterna dei muri di base,
+    prova_revit "?orientamento=1"; sugli archi wall.Orientation e' quella all'inizio)."""
+    tang = curva.ComputeDerivatives(t, True).BasisX
+    n = DB.XYZ.BasisZ.CrossProduct(DB.XYZ(tang.X, tang.Y, 0).Normalize())
+    return n.Negate() if muro.Flipped else n
+
+
 class Facciata(object):
-    """Il muro visto come rettangolo: lunghezza, altezza, livelli e passaggio mm <-> XYZ."""
+    """Il muro visto come rettangolo (sviluppato, se curvo): lunghezza, altezza, livelli e
+    passaggio mm <-> XYZ."""
 
     def __init__(self, doc, muro):
         if not e_facciata(muro):
             raise FacciataErrore(u"Non è una facciata continua.")
         curva = muro.Location.Curve if isinstance(muro.Location, DB.LocationCurve) else None
-        if not isinstance(curva, DB.Line):
-            raise FacciataErrore(u"Per ora solo facciate dritte.")
+        if isinstance(curva, DB.Line):
+            self.tipo_curva = None
+        elif isinstance(curva, DB.Arc):
+            self.tipo_curva = ARCO
+        elif isinstance(curva, DB.Ellipse):
+            self.tipo_curva = ELLISSE
+        else:
+            raise FacciataErrore(u"Facciata su una curva non gestita: solo dritte, ad arco o ellittiche.")
         self.muro = muro
+        self.curva = curva
         self.p0 = curva.GetEndPoint(0)
-        d = curva.GetEndPoint(1) - self.p0
-        self.d = DB.XYZ(d.X, d.Y, 0).Normalize()
         self.lunghezza = curva.Length / MM
-        # da fuori (Orientation) la destra e' Z x n: se il muro va verso destra, x parte dall'inizio
-        destra = DB.XYZ.BasisZ.CrossProduct(muro.Orientation)
+        self.percorso = None
+        if self.tipo_curva == ELLISSE:       # il parametro dell'ellisse non va con la lunghezza
+            def xy(t):
+                q = curva.Evaluate(t, True)
+                return q.X / MM, q.Y / MM
+            self.percorso = P.Percorso(P.campiona(xy, CAMPIONI_ELLISSE))
+            self.lunghezza = self.percorso.lunghezza
+        if self.tipo_curva is None:
+            d = curva.GetEndPoint(1) - self.p0
+            self.d = DB.XYZ(d.X, d.Y, 0).Normalize()
+            fuori = muro.Orientation
+        else:
+            t = curva.ComputeDerivatives(0.5, True).BasisX
+            self.d = DB.XYZ(t.X, t.Y, 0).Normalize()       # tangente a meta' muro
+            fuori = normale_esterna(muro, curva)
+        # da fuori la destra e' Z x n: se il muro va verso destra, x parte dall'inizio
+        destra = DB.XYZ.BasisZ.CrossProduct(fuori)
         self.da_fine = self.d.DotProduct(destra) < 0
         livello = doc.GetElement(muro.LevelId)
         base = _param(muro, u"WALL_BASE_OFFSET")
@@ -146,12 +183,30 @@ class Facciata(object):
         self.quote_livelli = sorted((lv.ProjectElevation - self.z0) / MM
                                     for lv in DB.FilteredElementCollector(doc).OfClass(DB.Level))
 
+    # s: mm lungo la curva dal suo inizio; t: parametro normalizzato della curva
+    def _t(self, s):
+        if self.percorso is not None:
+            return self.percorso.parametro(s)
+        return min(1.0, max(0.0, s / self.lunghezza))
+
+    def _s(self, t):
+        if self.percorso is not None:
+            return self.percorso.ascissa(t)
+        return t * self.lunghezza
+
     def punto(self, x, y):
         s = self.lunghezza - x if self.da_fine else x
-        return DB.XYZ(self.p0.X + self.d.X * s * MM, self.p0.Y + self.d.Y * s * MM, self.z0 + y * MM)
+        if self.tipo_curva is None:
+            return DB.XYZ(self.p0.X + self.d.X * s * MM, self.p0.Y + self.d.Y * s * MM, self.z0 + y * MM)
+        q = self.curva.Evaluate(self._t(s), True)
+        return DB.XYZ(q.X, q.Y, self.z0 + y * MM)
 
     def coordinate(self, p):
-        s = ((p.X - self.p0.X) * self.d.X + (p.Y - self.p0.Y) * self.d.Y) / MM
+        if self.tipo_curva is None:
+            s = ((p.X - self.p0.X) * self.d.X + (p.Y - self.p0.Y) * self.d.Y) / MM
+        else:
+            ris = self.curva.Project(DB.XYZ(p.X, p.Y, self.p0.Z))
+            s = self._s(self.curva.ComputeNormalizedParameter(ris.Parameter)) if ris is not None else 0.0
         return (self.lunghezza - s if self.da_fine else s), (p.Z - self.z0) / MM
 
 
@@ -480,7 +535,7 @@ def applica_a_muro(doc, muro, schema, tipi_m=None, tipi_p=None, tieni_tipo=False
     salva_schema(tipo, schema)
     _togli_schema(muro)
     return {u"tipo": nome_el(tipo), u"lunghezza": round(fac.lunghezza, 1),
-            u"altezza": round(fac.altezza, 1), u"da_fine": fac.da_fine,
+            u"altezza": round(fac.altezza, 1), u"da_fine": fac.da_fine, u"curva": fac.tipo_curva,
             u"linee_v": len([c for c in create if c[0]]), u"linee_o": len([c for c in create if not c[0]]),
             u"segmenti_tolti": tolti, u"montanti": montanti, u"pannelli": pannelli, u"avvisi": avvisi}
 
@@ -610,7 +665,7 @@ def ha_schema(muro):
 def dati_facciata(fac):
     """Le misure della facciata per la finestra (senza API)."""
     return {u"lunghezza": fac.lunghezza, u"altezza": fac.altezza,
-            u"quote_livelli": list(fac.quote_livelli)}
+            u"quote_livelli": list(fac.quote_livelli), u"curva": fac.tipo_curva}
 
 
 def nomi_tipi(doc):

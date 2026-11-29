@@ -89,7 +89,10 @@ class FinestraFacciata(forms.WPFWindow):
         self.btnEliminaSchema.IsEnabled = False
         self.schema = S.normalizza(S.copia(schema)) if schema else S.copia(self.voci[0][1])
         f = self.facciata
-        testo = u"Facciata %d x %d mm, vista da fuori" % (round(f[u"lunghezza"]), round(f[u"altezza"]))
+        testo = u"Facciata %d x %d mm" % (round(f[u"lunghezza"]), round(f[u"altezza"]))
+        if f.get(u"curva"):
+            testo += u", curva (%s, sviluppata)" % f[u"curva"]
+        testo += u", vista da fuori"
         if n_muri > 1:
             testo += u" (la prima di %d selezionate: il ritmo si adatta a ognuna)" % n_muri
         self.txtFacciata.Text = testo

@@ -6,6 +6,8 @@ http://localhost:48884/cdv-tools/facciate/prova/
   ?nome=A-B alternato          uno schema solo
   &lunghezza=12000&altezza=7000   misure del muro di prova (mm)
   &tieni=1                     lascia i muri di prova nel progetto (se no si annulla tutto)
+  &curva=arco|ellisse          muri di prova curvi (arco di raggio 8 m, mezza ellisse) con lo
+                               sviluppo uguale alla lunghezza
   &aggiorna=1                  dopo il ritmo stira il muro e lo aggiorna (come Aggiorna facciata),
                                poi fa un secondo muro dello stesso tipo e riapplica il ritmo al
                                primo: il secondo deve seguirlo (il ritmo sta nel tipo)
@@ -13,6 +15,8 @@ http://localhost:48884/cdv-tools/facciate/prova/
                                dice errori e differenze (poi annulla)
   ?casi=1                      casi limite (muri girati, offset, livelli vicini, ritagli, curve,
                                gruppi, tipi con montanti...); &solo=girato,curvo per alcuni
+  ?orientamento=1              da che parte e' "fuori" su muri dritti e curvi (faccia esterna
+                               vera di un muro di base, Orientation, tangente a meta')
   ?selezione=1                 dice cosa vede il tool nelle curtain wall selezionate
   ?finestra=1                  costruisce la finestra per ogni schema (senza mostrarla), ne
                                percorre i passi e simula clic, assegna, unisci e separa
@@ -28,7 +32,7 @@ import os
 import tempfile
 import traceback
 
-_MODULI = (u"ritmo", u"schema", u"catalogo", u"anteprima", u"revit_facciata", u"ui", u"comandi")
+_MODULI = (u"ritmo", u"schema", u"catalogo", u"anteprima", u"percorso", u"revit_facciata", u"ui", u"comandi")
 
 
 def _ricarica():
@@ -60,6 +64,8 @@ def da_route(uiapp, query):
     uidoc = uiapp.ActiveUIDocument
     if uidoc is None or uidoc.Document.IsFamilyDocument:
         return {u"errore": u"apri un progetto"}
+    if uno(u"orientamento") == u"1":
+        return {u"orientamento": orientamento(uidoc.Document)}
     if uno(u"casi") == u"1":
         solo = uno(u"solo")
         return {u"casi": casi(uidoc.Document, solo.split(u",") if solo else None)}
@@ -75,7 +81,7 @@ def da_route(uiapp, query):
                              lunghezza=float(uno(u"lunghezza") or 12000),
                              altezza=float(uno(u"altezza") or 7000),
                              tieni=uno(u"tieni") == u"1",
-                             aggiorna=uno(u"aggiorna") == u"1")}
+                             aggiorna=uno(u"aggiorna") == u"1", curva=uno(u"curva"))}
 
 
 def _parametri_tipo(doc, tipo):
@@ -245,6 +251,21 @@ def _classi_di_prova(doc, schema, muro_tipo):
     return schema
 
 
+def _lato_giusto(doc, muro):
+    """True se x = 0 sta a sinistra guardando la facciata da fuori a meta' muro: chi guarda va
+    verso -n e ha la destra in (-n) x Z, quindi la corda da x = 0 a x = L va verso destra."""
+    from Autodesk.Revit import DB
+    from facciate import revit_facciata as RV
+    fac = RV.leggi(doc, muro)
+    n = muro.Orientation if fac.tipo_curva is None else RV.normale_esterna(muro, fac.curva)
+    destra = n.Negate().CrossProduct(DB.XYZ.BasisZ)
+    corda = fac.punto(fac.lunghezza - 1, 1) - fac.punto(1, 1)
+    # per le curve conta il verso a meta' muro: si guarda il tratto vicino al centro
+    if fac.tipo_curva is not None:
+        corda = fac.punto(fac.lunghezza / 2 + 50, 1) - fac.punto(fac.lunghezza / 2 - 50, 1)
+    return corda.DotProduct(destra) > 0
+
+
 def _confronta(doc, muro, schema):
     """Differenze fra Revit e ritmo.calcola sul muro."""
     from facciate import revit_facciata as RV
@@ -289,17 +310,58 @@ def _confronta(doc, muro, schema):
     return diff
 
 
+def curva_di_prova(curva, lunghezza, x0, y0, raggio=8000.0):
+    """Linea di ubicazione di un muro di prova lungo lunghezza mm (sviluppo), che parte da
+    (x0, y0) in mm: retta, arco di raggio 8 m (o piu' grande, se servirebbe piu' di 3/4 di
+    giro) con la pancia verso +Y, o mezza ellisse 9:5 scalata."""
+    import math
+    from Autodesk.Revit import DB
+    from facciate import revit_facciata as RV
+    MM = RV.MM
+    if curva == RV.ARCO:
+        r = max(raggio, lunghezza / (1.5 * math.pi))
+        th = lunghezza / r
+        c = DB.XYZ((x0 + lunghezza / 2) * MM, (y0 - r * math.cos(th / 2)) * MM, 0)
+        return DB.Arc.Create(c, r * MM, math.pi / 2 - th / 2, math.pi / 2 + th / 2, DB.XYZ.BasisX, DB.XYZ.BasisY)
+    if curva == RV.ELLISSE:
+        a, b = 9.0, 5.0
+        meta = math.pi * (3 * (a + b) - math.sqrt((3 * a + b) * (a + 3 * b))) / 2   # Ramanujan
+        k = lunghezza / meta
+        c = DB.XYZ((x0 + a * k) * MM, y0 * MM, 0)
+        return DB.Ellipse.CreateCurve(c, a * k * MM, b * k * MM, DB.XYZ.BasisX, DB.XYZ.BasisY, 0.0, math.pi)
+    return DB.Line.CreateBound(DB.XYZ(x0 * MM, y0 * MM, 0), DB.XYZ((x0 + lunghezza) * MM, y0 * MM, 0))
+
+
+def _allunga(curva, mm):
+    """La stessa curva allungata di mm alla fine (retta, arco o ellisse)."""
+    from Autodesk.Revit import DB
+    from facciate import revit_facciata as RV
+    MM = RV.MM
+    if isinstance(curva, DB.Line):
+        p0, p1 = curva.GetEndPoint(0), curva.GetEndPoint(1)
+        return DB.Line.CreateBound(p0, p1 + (p1 - p0).Normalize() * (mm * MM))
+    t0, t1 = curva.GetEndParameter(0), curva.GetEndParameter(1)
+    nuova = curva.Clone()
+    nuova.MakeUnbound()
+    nuova.MakeBound(t0, t1 + (t1 - t0) * mm * MM / curva.Length)
+    return nuova
+
+
+def _accorcia(curva, frazione):
+    """La prima frazione della curva."""
+    t0, t1 = curva.GetEndParameter(0), curva.GetEndParameter(1)
+    nuova = curva.Clone()
+    nuova.MakeBound(t0, t0 + (t1 - t0) * frazione)
+    return nuova
+
+
 def _stira_e_aggiorna(doc, muro, messaggi, piu_lungo, piu_alto):
     """Allunga e alza il muro, poi rifa' cio' che fa Aggiorna facciata."""
-    from Autodesk.Revit import DB
     from facciate import revit_facciata as RV
     MM = RV.MM
     t = RV.transazione(doc, u"CDV prova: stira", messaggi)
     t.Start()
-    c = muro.Location.Curve
-    p0, p1 = c.GetEndPoint(0), c.GetEndPoint(1)
-    d = (p1 - p0).Normalize()
-    muro.Location.Curve = DB.Line.CreateBound(p0, p1 + d * (piu_lungo * MM))
+    muro.Location.Curve = _allunga(muro.Location.Curve, piu_lungo)
     h = RV._param(muro, u"WALL_USER_HEIGHT_PARAM")
     h.Set(h.AsDouble() + piu_alto * MM)
     t.Commit()
@@ -317,10 +379,8 @@ def _stesso_tipo(doc, muro, schema, messaggi):
     MM = RV.MM
     t = RV.transazione(doc, u"CDV prova: secondo muro", messaggi)
     t.Start()
-    c = muro.Location.Curve
-    p0, p1 = c.GetEndPoint(0), c.GetEndPoint(1)
-    sposta = DB.XYZ(0, -1500 * MM, 0)
-    linea = DB.Line.CreateBound(p0 + sposta, p0 + sposta + (p1 - p0) * 0.6)
+    sposta = DB.Transform.CreateTranslation(DB.XYZ(0, -1500 * MM, 0))
+    linea = _accorcia(muro.Location.Curve, 0.6).CreateTransformed(sposta)
     altro = DB.Wall.Create(doc, linea, muro.WallType.Id, muro.LevelId, 5000 * MM, 0.0, False, False)
     t.Commit()
     esito = RV.applica(doc, [muro], schema)
@@ -333,7 +393,7 @@ def _stesso_tipo(doc, muro, schema, messaggi):
             u"schema_sul_muro": RV._schema_di(muro) is not None}
 
 
-def prova(doc, nomi=None, lunghezza=12000.0, altezza=7000.0, tieni=False, aggiorna=False):
+def prova(doc, nomi=None, lunghezza=12000.0, altezza=7000.0, tieni=False, aggiorna=False, curva=None):
     from Autodesk.Revit import DB
     from facciate import catalogo as C
     from facciate import revit_facciata as RV
@@ -359,11 +419,13 @@ def prova(doc, nomi=None, lunghezza=12000.0, altezza=7000.0, tieni=False, aggior
             if nomi and schema[u"nome"] not in nomi:
                 continue
             voce = {u"nome": schema[u"nome"], u"descrizione": S.descrizione(schema)}
+            if curva:
+                voce[u"curva"] = curva
             try:
                 t = RV.transazione(doc, u"CDV prova: muro", messaggi)
                 t.Start()
-                y = -20000 * MM - n * 3000 * MM
-                linea = DB.Line.CreateBound(DB.XYZ(0, y, 0), DB.XYZ(lunghezza * MM, y, 0))
+                y = -20000.0 - n * (12000.0 if curva else 3000.0)
+                linea = curva_di_prova(curva, lunghezza, 0.0, y)
                 muro = DB.Wall.Create(doc, linea, tipo.Id, base.Id, altezza * MM, 0.0, False, False)
                 t.Commit()
                 schema = _classi_di_prova(doc, schema, tipo)
@@ -375,7 +437,10 @@ def prova(doc, nomi=None, lunghezza=12000.0, altezza=7000.0, tieni=False, aggior
                 salvato = RV.schema_salvato(muro)
                 voce[u"schema_salvato"] = salvato == S.normalizza(schema)
                 errore = esito[u"muri"][0].get(u"errore")
-                voce[u"esito"] = u"errore" if errore else (u"da controllare" if diff or not voce[u"schema_salvato"] else u"ok")
+                lato = _lato_giusto(doc, muro)
+                voce[u"lato_giusto"] = lato
+                voce[u"esito"] = u"errore" if errore else (
+                    u"da controllare" if diff or not voce[u"schema_salvato"] or not lato else u"ok")
                 if aggiorna:
                     esito2, salvato = _stira_e_aggiorna(doc, muro, messaggi, 2400.0, 1000.0)
                     voce[u"aggiorna"] = esito2
@@ -568,6 +633,20 @@ def casi(doc, solo=None):
                 raise RuntimeError(u"muro di prova non creato (%s; %s)" % (stato, u"; ".join(messaggi[-3:])))
             return m
 
+        def curvo(tipo_curva=RV.ARCO, lunghezza=12000.0, altezza=7000.0, t=None, girato=False,
+                  al_contrario=False, raggio=8000.0):
+            y[0] -= 20000 * MM
+            c = curva_di_prova(tipo_curva, lunghezza, 0.0, y[0] / MM, raggio)
+            if al_contrario:
+                c = c.CreateReversed()
+            tr = RV.transazione(doc, u"CDV prova: muro curvo", messaggi)
+            tr.Start()
+            m = DB.Wall.Create(doc, c, (t or tipo).Id, base.Id, altezza * MM, 0.0, False, False)
+            if girato:
+                m.Flip()
+            tr.Commit()
+            return m
+
         def dritto(lunghezza=12000.0, **kw):
             y[0] -= 4000 * MM
             return muro(DB.XYZ(0, y[0], 0), DB.XYZ(lunghezza * MM, y[0], 0), **kw)
@@ -594,6 +673,9 @@ def casi(doc, solo=None):
                         d = _confronta(doc, m, RV.schema_salvato(m) or schema)
                         if d:
                             diff.append({RV.chiave_id(m.Id): d})
+                lati = [_lato_giusto(doc, m) for m in muri if m.IsValidObject and not errori]
+                if not all(lati):
+                    voce[u"problema"] = u"x = 0 non e' a sinistra visto da fuori"
                 voce.update(errori=errori, avvisi=avvisi[:5], differenze=diff,
                             tipi=sorted(set(RV.nome_el(m.WallType) for m in muri if m.IsValidObject)))
                 if extra is not None:
@@ -650,13 +732,73 @@ def casi(doc, solo=None):
                         S.regola([S.modulo(u"A", 1000)], [u"A"], R.FISSO), nome=u"Prova ritaglio")
             esito(u"ritaglio piccolo", [dritto(12003.0, altezza=7002.0)], s,
                   extra=lambda ms, e: {u"colonne": [round(t[u"a"] - t[u"da"], 1) for t in R.posizioni(12003, s[u"colonne"])]})
-        # 7. muro curvo: deve dire che non si puo'
+        # 7. facciate curve
         if vuoi(u"curvo"):
             def arco():
                 y[0] -= 20000 * MM
                 c = DB.Arc.Create(DB.XYZ(0, y[0], 0), DB.XYZ(10000 * MM, y[0], 0), DB.XYZ(5000 * MM, y[0] + 2000 * MM, 0))
                 return DB.Wall.Create(doc, c, tipo.Id, base.Id, 7000 * MM, 0.0, False, False)
-            esito(u"curvo", [modifica(arco)], preset[u"Modulo costante"], atteso_errore=True)
+            esito(u"curvo", [modifica(arco)], preset[u"Modulo costante"])
+        if vuoi(u"arco"):
+            def sviluppo(ms, e):
+                # misure fra le linee verticali come angolo x raggio (senza le funzioni del tool)
+                import math
+                m = ms[0]
+                c = m.Location.Curve
+                centro, r = c.Center, c.Radius
+                a0 = math.atan2((c.GetEndPoint(0) - centro).Y, (c.GetEndPoint(0) - centro).X)
+                pos = []
+                for ln in RV.linee_esistenti(doc, m.CurtainGrid):
+                    if RV._verticale(ln.FullCurve):
+                        q = ln.FullCurve.GetEndPoint(0) - centro
+                        da = (math.atan2(q.Y, q.X) - a0) % (2 * math.pi)
+                        pos.append(da * r / MM)
+                pos.sort()
+                fac = RV.leggi(doc, m)
+                ris = R.calcola(preset[u"A A B con lesena"], fac.lunghezza, fac.altezza, fac.quote_livelli)
+                attese = sorted(l[u"pos"] if not fac.da_fine else fac.lunghezza - l[u"pos"] for l in ris[u"linee_v"])
+                scarti = [round(abs(x - y), 2) for x, y in zip(pos, attese)]
+                return {u"linee_misurate": [round(x) for x in pos], u"scarto_max_mm": max(scarti) if scarti else None,
+                        u"problema": len(pos) != len(attese) or (scarti and max(scarti) > 1.0)}
+            esito(u"arco", [curvo()], preset[u"A A B con lesena"], extra=sviluppo)
+        if vuoi(u"arco girato"):
+            esito(u"arco girato", [curvo(girato=True)], preset[u"A A B con lesena"])
+        if vuoi(u"arco al contrario"):
+            esito(u"arco al contrario", [curvo(al_contrario=True)], preset[u"A A B con lesena"])
+        if vuoi(u"arco al contrario girato"):
+            esito(u"arco al contrario girato", [curvo(al_contrario=True, girato=True)], preset[u"A-B alternato"])
+        if vuoi(u"arco stretto"):
+            esito(u"arco stretto", [curvo(lunghezza=11000.0, raggio=3000.0)], preset[u"Modulo costante"],
+                  extra=lambda ms, e: {u"raggio": round(ms[0].Location.Curve.Radius / MM)})
+        if vuoi(u"arco con livelli"):
+            esito(u"arco con livelli", [curvo()], preset[u"Fasce marcapiano"], riga_sola=True)
+        if vuoi(u"arco con celle unite"):
+            esito(u"arco con celle unite", [curvo()], preset[u"Parapetto continuo"], riga_sola=True)
+        if vuoi(u"ellisse"):
+            esito(u"ellisse", [curvo(RV.ELLISSE)], preset[u"A-B alternato"])
+        if vuoi(u"ellisse girata"):
+            esito(u"ellisse girata", [curvo(RV.ELLISSE, girato=True)], preset[u"Vetro con parapetto"], riga_sola=True)
+        if vuoi(u"arco stirato"):
+            m = curvo()
+            RV.applica(doc, [m], preset[u"A A B con lesena"])
+
+            def stira(ms, e):
+                e2, salvato = _stira_e_aggiorna(doc, ms[0], messaggi, 2400.0, 1000.0)
+                err = [v[u"errore"] for v in e2.get(u"muri", []) if u"errore" in v]
+                d = _confronta(doc, ms[0], salvato) if salvato else [u"schema non letto"]
+                return {u"dopo_stirato": {u"errori": err, u"differenze": d},
+                        u"problema": bool(err or d)}
+            esito(u"arco stirato", [m], preset[u"A A B con lesena"], extra=stira)
+        if vuoi(u"arco stesso tipo"):
+            m = curvo()
+            s = S.copia(preset[u"A-B alternato"])
+            RV.applica(doc, [m], s)
+
+            def secondo(ms, e):
+                st = _stesso_tipo(doc, ms[0], s, messaggi)
+                return {u"stesso_tipo": st, u"problema": not st[u"secondo_aggiornato"] or bool(
+                    st[u"errori"] or st[u"differenze_secondo"])}
+            esito(u"arco stesso tipo", [m], s, extra=secondo)
         # 8. muro corto e basso
         if vuoi(u"corto"):
             esito(u"corto", [dritto(400.0, altezza=500.0)], preset[u"Modulo costante"])
@@ -793,4 +935,60 @@ def casi(doc, solo=None):
         gruppo.RollBack()
     if messaggi:
         out.append({u"avvisi_revit": messaggi})
+    return out
+
+
+# --- da che parte e' fuori (?orientamento=1) -------------------------------------------
+def orientamento(doc):
+    """Per muri di base dritti e ad arco (nei due versi, girati e no): la normale della faccia
+    esterna vera a meta' muro, wall.Orientation e Z x tangente a meta'. Poi annulla."""
+    from Autodesk.Revit import DB
+    from facciate import revit_facciata as RV
+    MM = RV.MM
+    base = [t for t in DB.FilteredElementCollector(doc).OfClass(DB.WallType) if t.Kind == DB.WallKind.Basic][0]
+    livello = sorted(DB.FilteredElementCollector(doc).OfClass(DB.Level), key=lambda l: l.ProjectElevation)[0]
+    y = -150000 * MM
+    curve = [
+        (u"retta verso +X", DB.Line.CreateBound(DB.XYZ(0, y, 0), DB.XYZ(10000 * MM, y, 0))),
+        (u"retta verso -X", DB.Line.CreateBound(DB.XYZ(10000 * MM, y - 5000 * MM, 0), DB.XYZ(0, y - 5000 * MM, 0))),
+        (u"arco antiorario (pancia in alto)", DB.Arc.Create(DB.XYZ(10000 * MM, y - 15000 * MM, 0), DB.XYZ(0, y - 15000 * MM, 0),
+                                                           DB.XYZ(5000 * MM, y - 12000 * MM, 0))),
+        (u"arco orario (pancia in alto)", DB.Arc.Create(DB.XYZ(0, y - 25000 * MM, 0), DB.XYZ(10000 * MM, y - 25000 * MM, 0),
+                                                       DB.XYZ(5000 * MM, y - 22000 * MM, 0))),
+    ]
+    out = []
+    t = DB.Transaction(doc, u"CDV prova orientamento")
+    t.Start()
+    try:
+        for nome, c in curve:
+            for girato in (False, True):
+                m = DB.Wall.Create(doc, c, base.Id, livello.Id, 3000 * MM, 0.0, False, False)
+                if girato:
+                    m.Flip()
+                doc.Regenerate()
+                cc = m.Location.Curve
+                der = cc.ComputeDerivatives(0.5, True)
+                tang = der.BasisX.Normalize()
+                zxt = DB.XYZ.BasisZ.CrossProduct(tang)
+                n_vera = None
+                try:
+                    rif = list(DB.HostObjectUtils.GetSideFaces(m, DB.ShellLayerType.Exterior))[0]
+                    faccia = m.GetGeometryObjectFromReference(rif)
+                    mid = der.Origin + DB.XYZ(0, 0, 1500 * MM)
+                    pr = faccia.Project(mid)
+                    n_vera = faccia.ComputeNormal(pr.UVPoint) if pr is not None else None
+                except Exception as ex:
+                    n_vera = u"%s" % ex
+
+                def v(p):
+                    return None if p is None or not hasattr(p, u"X") else [round(p.X, 3), round(p.Y, 3)]
+                o = m.Orientation
+                out.append({u"muro": nome, u"girato": girato, u"Flipped": m.Flipped,
+                            u"faccia_esterna": v(n_vera) if hasattr(n_vera, u"X") else n_vera,
+                            u"Orientation": v(o), u"Z_x_tangente": v(zxt),
+                            u"Orientation_uguale_vera": (o.DotProduct(n_vera) > 0.9) if hasattr(n_vera, u"X") else None,
+                            u"ZxT_uguale_vera": (zxt.DotProduct(n_vera) > 0.9) if hasattr(n_vera, u"X") else None,
+                            u"ZxT_opposta_vera": (zxt.DotProduct(n_vera) < -0.9) if hasattr(n_vera, u"X") else None})
+    finally:
+        t.RollBack()
     return out
