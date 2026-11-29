@@ -1,4 +1,4 @@
 title: "Ritmo\nFacciata"
-tooltip: Seleziona una o più facciate continue (curtain wall) dritte e dai loro un ritmo come in Archicad - moduli con nome (A, B...), una sequenza che si ripete (es. A A B), divisione migliore, misura fissa o numero di ripetizioni, righe che ripartono a ogni livello, classi di pannelli e montanti per posto nel motivo, celle unite. Ogni classe usa un tipo di Revit. Il ritmo resta salvato sulla facciata.
+tooltip: Seleziona una o più facciate continue (curtain wall) dritte e dai loro un ritmo come in Archicad - moduli con nome (A, B...), una sequenza che si ripete (es. A A B), divisione migliore, misura fissa o numero di ripetizioni, righe che ripartono a ogni livello, classi di pannelli e montanti per posto nel motivo, celle unite. Ogni classe usa un tipo di Revit. Il ritmo sta nel tipo "<nome dello schema> CDV": applicandolo si aggiornano anche le altre facciate di quel tipo; un nome nuovo crea un tipo nuovo. Per dare un ritmo esistente a un'altra facciata basta metterla in quel tipo e fare Aggiorna facciata.
 author: CDV Tools
 context: doc-project

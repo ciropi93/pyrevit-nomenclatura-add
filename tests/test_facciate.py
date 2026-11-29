@@ -353,3 +353,90 @@ def test_quote_solo_dove_c_e_posto():
     ris = R.calcola(parapetto_continuo(), 8100, 3000)
     assert len(AN.quote(ris["colonne"], 0.1)) == 6
     assert AN.quote(ris["colonne"], 0.01) == []
+
+
+# --- tipo di Revit del ritmo ---------------------------------------------------------
+def test_nome_tipo_dal_nome_dello_schema():
+    assert S.nome_tipo("A-B alternato", "Facciata continua") == "A-B alternato CDV"
+    assert S.nome_tipo("Ingresso", "Vecchio CDV") == "Ingresso CDV"
+    assert S.nome_tipo("Ingresso CDV", "Vecchio") == "Ingresso CDV"
+
+
+def test_nome_tipo_senza_nome_o_aggiorna_tiene_il_tipo():
+    assert S.nome_tipo("", "Facciata continua") == "Facciata continua CDV"
+    assert S.nome_tipo("  ", "Ingresso CDV") == "Ingresso CDV"
+    assert S.nome_tipo("Altro", "Ingresso CDV", tieni=True) == "Ingresso CDV"
+    assert S.nome_tipo("Altro", "Facciata continua", tieni=True) == "Altro CDV"
+
+
+def test_nome_tipo_senza_caratteri_vietati():
+    assert S.nome_tipo("Piano [1]: nord?", "x") == "Piano -1-- nord- CDV"
+
+
+def test_testo_tipo():
+    assert "nuovo" in S.testo_tipo("A CDV")
+    assert S.testo_tipo("A CDV", 2, 2) == 'Tipo di Revit "A CDV"'
+    assert "anche 1 altra facciata" in S.testo_tipo("A CDV", 3, 2)
+    assert "anche 4 altre facciate" in S.testo_tipo("A CDV", 4, 0)
+
+
+# --- casi limite trovati provando a tappeto ---------------------------------------------
+def test_fisso_copre_sempre_tutta_la_facciata():
+    r = S.regola([M("A", 1500), M("B", 1200), M("C", 1500, True)], ["A", "C", "B", "B", "A"],
+                 R.FISSO, origine=R.CENTRO, resto_minimo=200)
+    t = R.posizioni(1501, r)
+    assert t[0]["da"] == 0 and t[-1]["a"] == 1501
+    assert all(abs(a["a"] - b["da"]) < EPS for a, b in zip(t, t[1:]))
+
+
+def test_fisso_su_facciata_piu_corta_di_un_pezzo():
+    t = R.posizioni(30, S.regola([M("A", 50)], ["A"], R.FISSO, origine=R.CENTRO))
+    assert [(x["da"], x["a"]) for x in t] == [(0, 30)]
+
+
+def test_fisso_niente_listelli_ai_bordi():
+    t = R.posizioni(12003, S.regola([M("A", 1500)], ["A"], R.FISSO))
+    assert misure(t)[-1] == 1503 and len(t) == 8
+
+
+def test_livelli_vicini_contano_come_uno():
+    assert R.fasce(7000, [3500, 3540, 5000, 5002]) == [(0, 3500), (3500, 5000), (5000, 7000)]
+    assert R.fasce(7000, [50, 6950]) == [(0, 7000)]
+
+
+def test_piano_troppo_basso_per_il_motivo_diventa_una_riga():
+    r = S.regola([M("P", 900, True), M("V", 2000)], ["P", "V"], livelli=S.livelli(True))
+    avvisi = []
+    t = R.righe(3300, r, [0, 3100], avvisi)
+    assert t[-1]["da"] == 3100 and t[-1]["a"] == 3300 and t[-1]["resto"]
+    assert len(avvisi) == 1 and "Piano 2" in avvisi[0]
+    with pytest.raises(R.RitmoErrore):
+        R.righe(200, r, [])          # senza piani l'errore resta
+
+
+def test_calcola_dice_gli_avvisi():
+    s = S.nuovo(S.regola([M("A", 1500)], ["A"]),
+                S.regola([M("P", 900, True), M("V", 2000)], ["P", "V"], livelli=S.livelli(True)))
+    ris = R.calcola(s, 6000, 3300, [0, 3100])
+    assert ris["avvisi"] and not S.errori(s, 6000, 3300, [0, 3100])
+
+
+def test_nome_da_tipo():
+    assert S.nome_da_tipo("Ingresso nord CDV") == "Ingresso nord"
+    assert S.nome_da_tipo("Facciata continua") is None
+    assert S.nome_da_tipo(" CDV") is None
+    # andata e ritorno: il tipo resta lo stesso
+    assert S.nome_tipo(S.nome_da_tipo("Ingresso nord CDV"), "Ingresso nord CDV") == "Ingresso nord CDV"
+
+
+def test_tipo_duplicato_in_revit_resta_lui():
+    # "Ingresso CDV 2": duplicato in Revit, ha il ritmo dentro ma non finisce con CDV
+    assert S.nome_da_tipo("Ingresso CDV 2", ha_ritmo=True) == "Ingresso CDV 2"
+    assert S.nome_da_tipo("Ingresso CDV 2") is None
+    assert S.nome_tipo("Ingresso CDV 2", "Ingresso CDV 2", ha_ritmo=True) == "Ingresso CDV 2"
+    assert S.nome_tipo("", "Ingresso CDV 2", ha_ritmo=True) == "Ingresso CDV 2"
+    assert S.nome_tipo("Altro", "Ingresso CDV 2", ha_ritmo=True) == "Altro CDV"
+    # un tipo qualunque col nome uguale non diventa CDV senza copia
+    assert S.nome_tipo("Facciata continua", "Facciata continua") == "Facciata continua CDV"
+    # rinominato "Ingresso nord CDV": il nome mostrato riporta allo stesso tipo
+    assert S.nome_tipo("Ingresso nord", "Ingresso nord CDV", ha_ritmo=True) == "Ingresso nord CDV"
