@@ -440,3 +440,36 @@ def test_tipo_duplicato_in_revit_resta_lui():
     assert S.nome_tipo("Facciata continua", "Facciata continua") == "Facciata continua CDV"
     # rinominato "Ingresso nord CDV": il nome mostrato riporta allo stesso tipo
     assert S.nome_tipo("Ingresso nord", "Ingresso nord CDV", ha_ritmo=True) == "Ingresso nord CDV"
+
+
+# --- percorso lungo le curve (facciate curve) ----------------------------------------
+import math  # noqa: E402
+
+from facciate import percorso as P  # noqa: E402
+
+
+def test_percorso_su_mezzo_cerchio():
+    r = 8000.0
+    p = P.Percorso(P.campiona(lambda t: (r * math.cos(math.pi * t), r * math.sin(math.pi * t)), 512))
+    assert abs(p.lunghezza - math.pi * r) < 1.0
+    assert abs(p.ascissa(0.5) - p.lunghezza / 2) < 1e-6
+    assert abs(p.parametro(p.lunghezza / 4) - 0.25) < 1e-6
+
+
+def test_percorso_su_ellisse_andata_e_ritorno():
+    a, b = 9000.0, 5000.0
+    p = P.Percorso(P.campiona(lambda t: (a * math.cos(math.pi * t), b * math.sin(math.pi * t))))
+    s = [p.ascissa(i / 20) for i in range(21)]
+    assert all(y > x for x, y in zip(s, s[1:]))
+    for i in range(21):
+        assert abs(p.parametro(p.ascissa(i / 20)) - i / 20) < 1e-9
+    # sull'ellisse il parametro non va con la lunghezza
+    assert abs(p.ascissa(0.25) - p.lunghezza / 4) > 100
+
+
+def test_percorso_su_retta_e_fuori_dai_bordi():
+    p = P.Percorso([(0, 0, 0), (1, 3000, 4000)])
+    assert p.lunghezza == 5000 and p.parametro(2500) == 0.5
+    assert p.parametro(-10) == 0 and p.parametro(6000) == 1
+    with pytest.raises(P.PercorsoErrore):
+        P.Percorso([(0, 0, 0)])
