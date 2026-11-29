@@ -2,14 +2,16 @@
 """Applica uno schema di facciata a curtain wall dritte (unico modulo con le API Revit).
 
 Per ogni muro:
-1. tipo "<tipo> CDV": copia del tipo di facciata con le griglie del tipo spente (layout
-   Nessuno), cosi' restano solo le linee messe dal ritmo; bordi e pannello predefinito restano
-   quelli del tipo;
+1. tipo "<nome dello schema> CDV" (schema.nome_tipo): copia del tipo di facciata con le
+   griglie del tipo spente (layout Nessuno), cosi' restano solo le linee messe dal ritmo; bordi
+   e pannello predefinito restano quelli del tipo;
 2. tolte le linee griglia di prima, si aggiungono quelle calcolate da ritmo.calcola;
 3. celle unite: si tolgono i segmenti interni;
 4. montanti su ogni segmento, col tipo della classe della linea;
 5. pannelli: ognuno prende il tipo della classe della sua cella;
-6. lo schema si salva sul muro (ExtensibleStorage), per "Aggiorna facciata" e per riaprirlo.
+6. lo schema si salva nel tipo (ExtensibleStorage): tutte le facciate del tipo hanno lo stesso
+   ritmo, e applicandolo si aggiornano anche quelle non selezionate (applica_coppie).
+   Le facciate fatte prima lo avevano sul muro: si legge ancora (schema_salvato).
 
 Coordinate dello schema: x da sinistra guardando la facciata da fuori (lato verso cui punta
 wall.Orientation), y dal basso del muro; in mm.
@@ -29,13 +31,14 @@ NESSUNO = S.NESSUNO              # tipo di una classe di montanti: niente montan
 GUID_SCHEMA = u"c2b1d45a-492d-469a-a1cb-317aefbbe9fd"
 NOME_SCHEMA = u"CDVFacciataContinua"
 CAMPO = u"SchemaJson"
-SUFFISSO_TIPO = u" CDV"
+SUFFISSO_TIPO = S.SUFFISSO_TIPO
 
 # parametri del tipo di facciata
 _LAYOUT = (u"SPACING_LAYOUT_VERT", u"SPACING_LAYOUT_HORIZ")
-# montanti interni predefiniti: (linee verticali, linee orizzontali); se l'ordine fosse
-# l'opposto lo dice la prova (prova_revit: "parametri_tipo")
-_MONTANTI_INTERNI = (u"AUTO_MULLION_INTERIOR_GRID2", u"AUTO_MULLION_INTERIOR_GRID1")
+# montanti interni predefiniti: (linee verticali, linee orizzontali); in Revit 2026 sono
+# VERT/HORIZ (visto con la prova, "?parametri=1"); GRID2/GRID1 per le versioni vecchie
+_MONTANTI_INTERNI = (u"AUTO_MULLION_INTERIOR_VERT", u"AUTO_MULLION_INTERIOR_HORIZ")
+_MONTANTI_VECCHI = (u"AUTO_MULLION_INTERIOR_GRID2", u"AUTO_MULLION_INTERIOR_GRID1")
 
 
 class FacciataErrore(Exception):
@@ -59,6 +62,12 @@ def chiave_tipo(t):
     except Exception:
         fam = u""
     return u"%s: %s" % (fam, nome_el(t)) if fam else nome_el(t)
+
+
+def _msg(ex):
+    """Testo di un'eccezione di Revit (alcune non ne hanno)."""
+    testo = (u"%s" % ex).strip()
+    return testo or u"Revit non lo accetta"
 
 
 def _bip(nome):
@@ -158,19 +167,34 @@ def _ordina(tipi):
     return out
 
 
+def _angolare(t):
+    p = _param(t, u"MULLION_CORNER_TYPE")
+    return p is not None and p.AsInteger() == 1
+
+
 def tipi_montante(doc):
-    """{"Famiglia: Tipo": MullionType}"""
-    return _ordina(DB.FilteredElementCollector(doc).OfClass(DB.MullionType))
+    """{"Famiglia: Tipo": MullionType} dei montanti che vanno sulle linee interne (gli
+    angolari Revit li rifiuta: restano solo per i bordi del tipo)."""
+    return _ordina(t for t in DB.FilteredElementCollector(doc).OfClass(DB.MullionType) if not _angolare(t))
+
+
+def _da_facciata(simbolo):
+    """Porte e finestre: solo quelle fatte per stare in una cella (le altre Revit le rifiuta)."""
+    try:
+        return simbolo.Family.FamilyPlacementType == DB.FamilyPlacementType.CurtainWallPanel
+    except Exception:
+        return False
 
 
 def tipi_pannello(doc):
     """{"Famiglia: Tipo": tipo} di cio' che puo' stare in una cella: pannelli di sistema,
-    famiglie di pannelli, muri di base, porte e finestre (quelle non da facciata le rifiuta
-    Revit al momento di cambiare il pannello: finiscono negli avvisi)."""
+    famiglie di pannelli, muri di base, porte e finestre da facciata continua."""
     tipi = list(DB.FilteredElementCollector(doc).OfClass(DB.PanelType))
-    for cat in (DB.BuiltInCategory.OST_CurtainWallPanels, DB.BuiltInCategory.OST_Doors,
-                DB.BuiltInCategory.OST_Windows):
-        tipi += list(DB.FilteredElementCollector(doc).OfClass(DB.FamilySymbol).OfCategory(cat))
+    tipi += list(DB.FilteredElementCollector(doc).OfClass(DB.FamilySymbol)
+                 .OfCategory(DB.BuiltInCategory.OST_CurtainWallPanels))
+    for cat in (DB.BuiltInCategory.OST_Doors, DB.BuiltInCategory.OST_Windows):
+        tipi += [t for t in DB.FilteredElementCollector(doc).OfClass(DB.FamilySymbol).OfCategory(cat)
+                 if _da_facciata(t)]
     tipi += [w for w in DB.FilteredElementCollector(doc).OfClass(DB.WallType)
              if w.Kind == DB.WallKind.Basic]
     return _ordina(tipi)
@@ -190,19 +214,31 @@ def _storage():
     return sb.Finish()
 
 
-def salva_schema(muro, schema):
+def salva_schema(el, schema):
+    """Scrive lo schema sull'elemento (il tipo CDV; i muri di prima lo avevano su di se')."""
     ent = DB.ExtensibleStorage.Entity(_storage())
     ent.Set(CAMPO, S.to_json(schema))
-    muro.SetEntity(ent)
+    el.SetEntity(ent)
 
 
-def schema_salvato(muro):
-    """Lo schema applicato l'ultima volta a questo muro, o None."""
+def _togli_schema(el):
     s = DB.ExtensibleStorage.Schema.Lookup(Guid(GUID_SCHEMA))
     if s is None:
+        return
+    try:
+        ent = el.GetEntity(s)
+        if ent is not None and ent.IsValid():
+            el.DeleteEntity(s)
+    except Exception:
+        pass
+
+
+def _schema_di(el):
+    s = DB.ExtensibleStorage.Schema.Lookup(Guid(GUID_SCHEMA))
+    if s is None or el is None:
         return None
     try:
-        ent = muro.GetEntity(s)
+        ent = el.GetEntity(s)
         if ent is None or not ent.IsValid():
             return None
         testo = ent.Get[str](CAMPO)
@@ -211,18 +247,41 @@ def schema_salvato(muro):
         return None
 
 
+def ha_ritmo_nel_tipo(tipo):
+    return _schema_di(tipo) is not None
+
+
+def schema_salvato(muro):
+    """Lo schema del muro: quello del suo tipo CDV, se no quello scritto sul muro (facciate
+    fatte prima che il ritmo stesse nel tipo), o None."""
+    return _schema_di(muro.WallType) or _schema_di(muro)
+
+
 # --- tipo CDV ----------------------------------------------------------------------------
-def tipo_cdv(doc, muro):
-    """Il tipo "<tipo> CDV" del muro (creato se manca), con le griglie del tipo spente."""
+def tipi_facciata(doc):
+    return [t for t in DB.FilteredElementCollector(doc).OfClass(DB.WallType) if t.Kind == DB.WallKind.Curtain]
+
+
+def muri_per_tipo(doc):
+    """{nome del tipo: quante facciate continue del progetto sono di quel tipo}."""
+    out = {}
+    for m in DB.FilteredElementCollector(doc).OfClass(DB.Wall).WhereElementIsNotElementType():
+        if e_facciata(m):
+            n = nome_el(m.WallType)
+            out[n] = out.get(n, 0) + 1
+    return out
+
+
+def tipo_cdv(doc, muro, schema=None, tieni=False):
+    """Il tipo CDV del muro per lo schema (schema.nome_tipo; creato copiando il tipo del muro
+    se manca), con le griglie del tipo spente."""
     base = muro.WallType
-    nome = nome_el(base)
-    if not nome.endswith(SUFFISSO_TIPO):
-        nome += SUFFISSO_TIPO
-        esistente = [t for t in DB.FilteredElementCollector(doc).OfClass(DB.WallType)
-                     if nome_el(t) == nome and t.Kind == DB.WallKind.Curtain]
-        tipo = esistente[0] if esistente else base.Duplicate(nome)
-    else:
+    nome = S.nome_tipo((schema or {}).get(u"nome"), nome_el(base), tieni, _schema_di(base) is not None)
+    if nome == nome_el(base):
         tipo = base
+    else:
+        esistente = [t for t in tipi_facciata(doc) if nome_el(t) == nome]
+        tipo = esistente[0] if esistente else base.Duplicate(nome)
     for n in _LAYOUT:
         p = _param(tipo, n)
         if p is not None and not p.IsReadOnly and p.AsInteger() != 0:
@@ -232,7 +291,8 @@ def tipo_cdv(doc, muro):
 
 def montante_predefinito(doc, tipo, verticale):
     """Il montante interno del tipo di facciata per quella direzione (o l'altro, se manca)."""
-    nomi = _MONTANTI_INTERNI if verticale else tuple(reversed(_MONTANTI_INTERNI))
+    i = 0 if verticale else 1
+    nomi = (_MONTANTI_INTERNI[i], _MONTANTI_VECCHI[i], _MONTANTI_INTERNI[1 - i], _MONTANTI_VECCHI[1 - i])
     for n in nomi:
         p = _param(tipo, n)
         if p is not None and p.AsElementId() != DB.ElementId.InvalidElementId:
@@ -314,17 +374,18 @@ def _tipo_di(classi, classe, tipi, predefinito):
 
 
 # --- applicazione ---------------------------------------------------------------------
-def applica_a_muro(doc, muro, schema, tipi_m=None, tipi_p=None):
-    """Applica lo schema al muro (dentro una transazione aperta). Ritorna il report:
-    {"linee_v", "linee_o", "segmenti_tolti", "montanti", "pannelli", "avvisi"}."""
+def applica_a_muro(doc, muro, schema, tipi_m=None, tipi_p=None, tieni_tipo=False):
+    """Applica lo schema al muro (dentro una transazione aperta); tieni_tipo=True (Aggiorna
+    facciata) lascia il muro nel suo tipo CDV. Ritorna il report:
+    {"tipo", "linee_v", "linee_o", "segmenti_tolti", "montanti", "pannelli", "avvisi"}."""
     tipi_m = tipi_m if tipi_m is not None else tipi_montante(doc)
     tipi_p = tipi_p if tipi_p is not None else tipi_pannello(doc)
     fac = Facciata(doc, muro)
     ris = R.calcola(schema, fac.lunghezza, fac.altezza, fac.quote_livelli)
-    avvisi = []
+    avvisi = list(ris.get(u"avvisi") or [])
 
     # 1. tipo CDV
-    tipo = tipo_cdv(doc, muro)
+    tipo = tipo_cdv(doc, muro, schema, tieni_tipo)
     if muro.WallType.Id != tipo.Id:
         muro.WallType = tipo
     doc.Regenerate()
@@ -350,7 +411,7 @@ def applica_a_muro(doc, muro, schema, tipi_m=None, tipi_p=None):
             try:
                 create.append((verticale, nuove.aggiungi(p, verticale).Id, l))
             except Exception as ex:
-                avvisi.append(u"Linea a %d mm non creata: %s" % (round(l[u"pos"]), ex))
+                avvisi.append(u"Linea a %d mm non creata: %s" % (round(l[u"pos"]), _msg(ex)))
     doc.Regenerate()
 
     # 3. celle unite
@@ -368,7 +429,7 @@ def applica_a_muro(doc, muro, schema, tipi_m=None, tipi_p=None):
                     linea.RemoveSegment(seg)
                     tolti += 1
                 except Exception as ex:
-                    avvisi.append(u"Segmento non tolto: %s" % ex)
+                    avvisi.append(u"Segmento non tolto: %s" % _msg(ex))
     doc.Regenerate()
 
     # 4. montanti
@@ -385,7 +446,7 @@ def applica_a_muro(doc, muro, schema, tipi_m=None, tipi_p=None):
             try:
                 linea.AddMullions(seg, t, True)
             except Exception as ex:
-                avvisi.append(u"Montante non messo (%s): %s" % (l[u"classe"], ex))
+                avvisi.append(u"Montante non messo (%s): %s" % (l[u"classe"], _msg(ex)))
     doc.Regenerate()
     montanti = _sistema_montanti(doc, muro.CurtainGrid, fac, voluto, avvisi)
     doc.Regenerate()
@@ -413,10 +474,11 @@ def applica_a_muro(doc, muro, schema, tipi_m=None, tipi_p=None):
         try:
             griglia.ChangePanelType(el, t)
         except Exception as ex:
-            avvisi.append(u"Pannello %s non cambiato in %s: %s" % (cella[u"classe"], chiave_tipo(t), ex))
+            avvisi.append(u"Pannello %s non cambiato in %s: %s" % (cella[u"classe"], chiave_tipo(t), _msg(ex)))
 
-    # 6. schema sul muro
-    salva_schema(muro, schema)
+    # 6. schema nel tipo (e non piu' sul muro)
+    salva_schema(tipo, schema)
+    _togli_schema(muro)
     return {u"tipo": nome_el(tipo), u"lunghezza": round(fac.lunghezza, 1),
             u"altezza": round(fac.altezza, 1), u"da_fine": fac.da_fine,
             u"linee_v": len([c for c in create if c[0]]), u"linee_o": len([c for c in create if not c[0]]),
@@ -458,7 +520,7 @@ def _sistema_montanti(doc, griglia, fac, voluto, avvisi):
             try:
                 m.ChangeTypeId(t.Id)
             except Exception as ex:
-                avvisi.append(u"Montante non cambiato in %s: %s" % (chiave_tipo(t), ex))
+                avvisi.append(u"Montante non cambiato in %s: %s" % (chiave_tipo(t), _msg(ex)))
                 continue
         conta[chiave_tipo(t)] = conta.get(chiave_tipo(t), 0) + 1
     if via:
@@ -467,31 +529,61 @@ def _sistema_montanti(doc, griglia, fac, voluto, avvisi):
 
 
 def applica(doc, muri, schema, nome=u"CDV Ritmo facciata"):
-    """Applica lo stesso schema a ogni muro (vedi applica_coppie)."""
-    return applica_coppie(doc, [(m, schema) for m in muri], nome)
+    """Applica lo stesso schema a ogni muro e alle altre facciate del suo tipo CDV (vedi
+    applica_coppie)."""
+    return applica_coppie(doc, [(m, schema) for m in muri], nome, stesso_tipo=True)
 
 
-def applica_coppie(doc, coppie, nome=u"CDV Ritmo facciata"):
+def _altri_dello_stesso_tipo(doc, tipi, fatti):
+    """[(muro, schema)] delle facciate dei tipi {id tipo: schema} non ancora fatte."""
+    out = []
+    for m in DB.FilteredElementCollector(doc).OfClass(DB.Wall).WhereElementIsNotElementType():
+        if chiave_id(m.Id) in fatti or not e_facciata(m):
+            continue
+        s = tipi.get(chiave_id(m.WallType.Id))
+        if s is not None:
+            out.append((m, s))
+    return out
+
+
+def applica_coppie(doc, coppie, nome=u"CDV Ritmo facciata", stesso_tipo=False):
     """Applica a ogni muro il suo schema [(muro, schema)] in una transazione sola (si annulla in
-    un passo). {"muri": [{"muro": id, "report" | "errore"}], "avvisi_revit": [...]}; con un
-    errore su un muro gli altri si fanno lo stesso."""
+    un passo). stesso_tipo=True (Ritmo facciata): il muro va nel tipo del nome dello schema e
+    si rifanno anche le altre facciate del progetto di quel tipo ("stesso_tipo" nella voce);
+    False (Aggiorna facciata): ogni muro resta nel suo tipo CDV.
+    {"muri": [{"muro": id, "report" | "errore"}], "avvisi_revit": [...]}; con un errore su un
+    muro gli altri si fanno lo stesso."""
     messaggi = []
     out = []
     tipi_m, tipi_p = tipi_montante(doc), tipi_pannello(doc)
     t = transazione(doc, nome, messaggi)
     t.Start()
     try:
-        for muro, schema in coppie:
+        tipi = {}            # id tipo CDV -> schema, per le altre facciate dello stesso tipo
+        fatti = set()
+
+        def uno(muro, schema, altro):
             voce = {u"muro": chiave_id(muro.Id)}
+            if altro:
+                voce[u"stesso_tipo"] = True
+            fatti.add(chiave_id(muro.Id))
             sub = DB.SubTransaction(doc)
             sub.Start()
             try:
-                voce[u"report"] = applica_a_muro(doc, muro, schema, tipi_m, tipi_p)
+                voce[u"report"] = applica_a_muro(doc, muro, schema, tipi_m, tipi_p,
+                                                 tieni_tipo=not stesso_tipo or altro)
                 sub.Commit()
+                tipi[chiave_id(muro.WallType.Id)] = schema
             except Exception as ex:
                 sub.RollBack()
-                voce[u"errore"] = u"%s" % ex
+                voce[u"errore"] = _msg(ex)
             out.append(voce)
+
+        for muro, schema in coppie:
+            uno(muro, schema, False)
+        if stesso_tipo:
+            for muro, schema in _altri_dello_stesso_tipo(doc, tipi, fatti):
+                uno(muro, schema, True)
         t.Commit()
     except Exception:
         if t.HasStarted() and not t.HasEnded():
@@ -501,15 +593,18 @@ def applica_coppie(doc, coppie, nome=u"CDV Ritmo facciata"):
 
 
 def ha_schema(muro):
-    """True se sul muro c'e' uno schema CDV (senza leggerlo: per la palette)."""
+    """True se il tipo del muro (o il muro) ha uno schema CDV (senza leggerlo: per la palette)."""
     s = DB.ExtensibleStorage.Schema.Lookup(Guid(GUID_SCHEMA))
     if s is None:
         return False
-    try:
-        ent = muro.GetEntity(s)
-        return ent is not None and ent.IsValid()
-    except Exception:
-        return False
+    for el in (muro.WallType, muro):
+        try:
+            ent = el.GetEntity(s)
+            if ent is not None and ent.IsValid():
+                return True
+        except Exception:
+            pass
+    return False
 
 
 def dati_facciata(fac):

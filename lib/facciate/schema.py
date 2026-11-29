@@ -197,6 +197,54 @@ def descrizione(schema):
     return testo
 
 
+# --- tipo di Revit ---------------------------------------------------------------------
+# Il ritmo sta nel tipo di facciata "<nome dello schema> CDV": tutte le facciate di quel tipo
+# hanno lo stesso ritmo e cambiandolo si aggiornano tutte.
+SUFFISSO_TIPO = u" CDV"
+_VIETATI = re.compile(u"[\\\\:{}\\[\\]|;<>?`~]")     # caratteri che Revit non vuole nei nomi
+
+
+def _pulito(nome):
+    return re.sub(u"\\s+", u" ", _VIETATI.sub(u"-", nome or u"")).strip()
+
+
+def nome_da_tipo(tipo, ha_ritmo=False):
+    """Il nome dello schema che corrisponde al tipo CDV ("Ingresso nord CDV" -> "Ingresso
+    nord"); un tipo col ritmo dentro ma senza " CDV" in fondo (duplicato in Revit, es.
+    "Ingresso CDV 2") vale col suo nome intero; None se il tipo non e' CDV. Vale il nome del
+    tipo e non quello scritto nello schema: duplicato o rinominato, il ritmo resta li'."""
+    tipo = (tipo or u"").strip()
+    if tipo.endswith(SUFFISSO_TIPO):
+        return tipo[:-len(SUFFISSO_TIPO)].strip() or None
+    return (tipo or None) if ha_ritmo else None
+
+
+def nome_tipo(nome_schema, tipo_attuale, tieni=False, ha_ritmo=False):
+    """Nome del tipo CDV per una facciata di tipo tipo_attuale (ha_ritmo: quel tipo ha gia'
+    un ritmo dentro). Con nome_schema il tipo e' "<nome> CDV"; senza nome, col nome che
+    corrisponde al tipo attuale o con tieni=True (Aggiorna facciata) resta il tipo CDV
+    attuale; un tipo che non e' CDV diventa "<tipo attuale> CDV"."""
+    attuale = (tipo_attuale or u"").strip()
+    nome = _pulito(nome_schema)
+    if attuale.endswith(SUFFISSO_TIPO) or ha_ritmo:
+        if tieni or not nome or nome in (_pulito(nome_da_tipo(attuale, True)), attuale):
+            return attuale
+    base = nome or _pulito(attuale) or u"Facciata"
+    return base if base.endswith(SUFFISSO_TIPO) else base + SUFFISSO_TIPO
+
+
+def testo_tipo(nome, nel_progetto=0, selezionate=0):
+    """Riga della finestra che dice cosa succede al tipo: nel_progetto = facciate del progetto
+    gia' di quel tipo, selezionate = quante di loro sono selezionate."""
+    altre = max(0, nel_progetto - selezionate)
+    if not nel_progetto:
+        return u"Tipo di Revit \"%s\": nuovo" % nome
+    if not altre:
+        return u"Tipo di Revit \"%s\"" % nome
+    return u"Tipo di Revit \"%s\": si aggiornano anche %d altr%s facciat%s di questo tipo" % (
+        nome, altre, u"a" if altre == 1 else u"e", u"a" if altre == 1 else u"e")
+
+
 # --- modifiche dalla finestra ----------------------------------------------------------
 LETTERE = u"ABCDEFGHIJKLMNOPQRSTUVWXYZ"
 CELLA = u"cella"

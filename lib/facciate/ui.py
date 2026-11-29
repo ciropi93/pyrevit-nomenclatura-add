@@ -69,7 +69,7 @@ def _tratteggio():
 
 
 class FinestraFacciata(forms.WPFWindow):
-    def __init__(self, schema=None, facciata=None, tipi=None, n_muri=1):
+    def __init__(self, schema=None, facciata=None, tipi=None, n_muri=1, info_tipo=None):
         forms.WPFWindow.__init__(self, SF.xaml(XAML), literal_string=True)
         self.risultato = None
         self._errore = False     # in basso c'e' un errore del calcolo (sparisce quando torna giusto)
@@ -81,6 +81,9 @@ class FinestraFacciata(forms.WPFWindow):
         self._ctrl = {}          # controlli degli editor di colonne e righe
         self.facciata = facciata or FACCIATA_PROVA
         self.tipi = tipi or {u"pannelli": [], u"montanti": []}
+        # {"attuale": tipo della prima facciata, "muri": {tipo: quante nel progetto},
+        #  "selezionate": {tipo: quante selezionate}}
+        self.info_tipo = info_tipo or {}
         self.voci = []
         self.riempi_schemi()
         self.btnEliminaSchema.IsEnabled = False
@@ -263,6 +266,7 @@ class FinestraFacciata(forms.WPFWindow):
                 self.riempi_tipi()
         finally:
             self._carico = False
+        self.mostra_tipo()
         self.aggiorna_scelta()
         self.ridisegna()
 
@@ -475,6 +479,15 @@ class FinestraFacciata(forms.WPFWindow):
     def su_nome(self, sender, args):
         if not self._carico:
             self.schema[u"nome"] = (self.txtNome.Text or u"").strip()
+        self.mostra_tipo()
+
+    def mostra_tipo(self):
+        """Sotto il nome: il tipo di Revit che prendera' la facciata e chi altro si aggiorna."""
+        info = self.info_tipo
+        nome = S.nome_tipo(self.schema.get(u"nome"), info.get(u"attuale") or u"",
+                           ha_ritmo=bool(info.get(u"ha_ritmo")))
+        self.txtTipo.Text = S.testo_tipo(nome, (info.get(u"muri") or {}).get(nome, 0),
+                                         (info.get(u"selezionate") or {}).get(nome, 0))
 
     # --- passo 4: classi ------------------------------------------------------------------
     def _classi_pannelli(self):
@@ -815,8 +828,9 @@ class FinestraFacciata(forms.WPFWindow):
         self.Close()
 
 
-def apri(schema=None, facciata=None, tipi=None, n_muri=1):
+def apri(schema=None, facciata=None, tipi=None, n_muri=1, info_tipo=None):
     """Mostra la finestra; ritorna lo schema scelto o None se annullata."""
-    win = FinestraFacciata(schema=schema, facciata=facciata, tipi=tipi, n_muri=n_muri)
+    win = FinestraFacciata(schema=schema, facciata=facciata, tipi=tipi, n_muri=n_muri,
+                           info_tipo=info_tipo)
     win.ShowDialog()
     return win.risultato

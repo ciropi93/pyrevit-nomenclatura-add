@@ -129,8 +129,9 @@
                 </Border>
                 <Border Style="{StaticResource Scheda}" Margin="0,8,0,0">
                     <StackPanel>
-                        <TextBlock Text="NOME DELLO SCHEMA" Style="{StaticResource Etichetta}" Margin="0,0,0,4"/>
-                        <TextBox x:Name="txtNome"/>
+                        <TextBlock Text="NOME DELLO SCHEMA = TIPO DI REVIT" Style="{StaticResource Etichetta}" Margin="0,0,0,4"/>
+                        <TextBox x:Name="txtNome" ToolTip="Il ritmo sta nel tipo &quot;nome CDV&quot;: tutte le facciate di quel tipo lo seguono. Un nome nuovo crea un tipo nuovo solo per le facciate selezionate."/>
+                        <TextBlock x:Name="txtTipo" Style="{StaticResource Nota}" TextWrapping="Wrap" Margin="0,4,0,0"/>
                     </StackPanel>
                 </Border>
             </StackPanel>

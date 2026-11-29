@@ -42,6 +42,8 @@ ORIGINI = ((INIZIO, u"Dall'inizio"), (CENTRO, u"Centrato"), (FINE, u"Dalla fine"
 NOMI_ORIGINI = dict(ORIGINI)
 
 TOLLERANZA = 0.5          # mm: pezzi piu' corti non esistono
+PEZZO_MINIMO = 10.0       # mm: ritagli piu' corti si uniscono sempre al vicino (niente listelli)
+FASCIA_MINIMA = 100.0     # mm: livelli piu' vicini di cosi' fra loro o ai bordi contano come uno
 MONTANTE = u"montante"     # classe predefinita delle linee verticali
 TRAVERSO = u"traverso"     # classe predefinita delle linee orizzontali
 MARCAPIANO = u"marcapiano"  # traversi sui livelli
@@ -81,7 +83,7 @@ def _fattore(lunghezza, corsa):
     if liberi <= TOLLERANZA:
         return 1.0 if abs(lunghezza - fissi) <= TOLLERANZA else None
     s = (lunghezza - fissi) / liberi
-    return s if s * min(m for _p, _i, m, b, _g in corsa if not b) > TOLLERANZA else None
+    return s if s * min(m for _p, _i, m, b, _g in corsa if not b) > PEZZO_MINIMO else None
 
 
 def _corsa(mot, giri, fine=None):
@@ -160,7 +162,12 @@ def _fisso(lunghezza, mot, regola):
             x += m
         if out:
             giro += 1
-    return _unisci_ritagli(out, float(regola.get(u"resto_minimo") or 0))
+    if not out:                          # facciata piu' corta di un pezzo: un ritaglio solo
+        p, i, _m, _b = mot[0]
+        out = [_tratto(0.0, float(lunghezza), i, p, 0, True)]
+    out[0][u"da"] = 0.0                  # i pezzetti sotto la tolleranza ai bordi non restano scoperti
+    out[-1][u"a"] = float(lunghezza)
+    return _unisci_ritagli(out, max(PEZZO_MINIMO, float(regola.get(u"resto_minimo") or 0)))
 
 
 def _unisci_ritagli(tratti, minimo):
@@ -195,15 +202,22 @@ def posizioni(lunghezza, regola):
 # --- righe sui livelli --------------------------------------------------------------------
 def fasce(altezza, quote_livelli=(), offset=0.0):
     """Le fasce [(da, a)] tra i livelli: tagli a quota livello + offset, dentro l'altezza.
-    quote_livelli: quote dei livelli misurate dalla base della facciata."""
+    quote_livelli: quote dei livelli misurate dalla base della facciata. Livelli piu' vicini
+    di FASCIA_MINIMA (strutturale e finito) contano come il primo; a meno di FASCIA_MINIMA dai
+    bordi non tagliano."""
     tagli = sorted(set(round(float(q) + float(offset), 3) for q in quote_livelli))
-    tagli = [q for q in tagli if TOLLERANZA < q < altezza - TOLLERANZA]
-    bordi = [0.0] + tagli + [float(altezza)]
+    puliti = []
+    for q in tagli:
+        if FASCIA_MINIMA <= q <= altezza - FASCIA_MINIMA and (not puliti or q - puliti[-1] >= FASCIA_MINIMA):
+            puliti.append(q)
+    bordi = [0.0] + puliti + [float(altezza)]
     return list(zip(bordi[:-1], bordi[1:]))
 
 
-def righe(altezza, regola, quote_livelli=()):
-    """I tratti delle righe; con i livelli accesi il motivo riparte in ogni piano."""
+def righe(altezza, regola, quote_livelli=(), avvisi=None):
+    """I tratti delle righe; con i livelli accesi il motivo riparte in ogni piano. Un piano in
+    cui il motivo non ci sta (es. la cima poco sopra l'ultimo livello) diventa una riga sola
+    (ritaglio) e lo si dice in avvisi, invece di fermare tutta la facciata."""
     liv = regola.get(u"livelli") or {}
     if liv.get(u"attivo"):
         bande = fasce(altezza, quote_livelli, liv.get(u"offset") or 0.0)
@@ -211,7 +225,17 @@ def righe(altezza, regola, quote_livelli=()):
         bande = [(0.0, float(altezza))]
     out = []
     for piano, (da, a) in enumerate(bande):
-        for t in posizioni(a - da, regola):
+        try:
+            pezzi = posizioni(a - da, regola)
+        except RitmoErrore:
+            mot = motivo(regola)             # sequenza o moduli sbagliati: errore vero
+            if len(bande) == 1:
+                raise
+            pezzi = [_tratto(0.0, a - da, mot[0][1], mot[0][0], 0, True)]
+            if avvisi is not None:
+                avvisi.append(u"Piano %d (%d mm): il motivo delle righe non ci sta, una riga sola."
+                              % (piano + 1, round(a - da)))
+        for t in pezzi:
             t[u"da"] += da
             t[u"a"] += da
             t[u"piano"] = piano
@@ -332,9 +356,10 @@ def trova_cella(celle_, colonne, righe_, x, y):
 def calcola(schema, lunghezza, altezza, quote_livelli=()):
     """Il ritmo di una facciata: tratti, linee interne, celle e segmenti da togliere.
     Le linee coperte per intero da celle unite non si creano (Revit non toglie l'ultimo
-    segmento di una linea): stanno in "senza_linea"."""
+    segmento di una linea): stanno in "senza_linea". "avvisi": cosa si e' dovuto semplificare."""
+    avvisi = []
     col = posizioni(lunghezza, schema[u"colonne"])
-    rig = righe(altezza, schema[u"righe"], quote_livelli)
+    rig = righe(altezza, schema[u"righe"], quote_livelli, avvisi)
     lin = schema.get(u"linee") or {}
     lv = linee(col, lin.get(u"colonne") or (), MONTANTE)
     lo = linee(rig, lin.get(u"righe") or (), TRAVERSO,
@@ -345,4 +370,4 @@ def calcola(schema, lunghezza, altezza, quote_livelli=()):
              u"orizzontali": [k for k, v in tolti[u"orizzontali"].items() if len(v) == len(col)]}
     return {u"lunghezza": float(lunghezza), u"altezza": float(altezza),
             u"colonne": col, u"righe": rig, u"linee_v": lv, u"linee_o": lo,
-            u"celle": cel, u"tolti": tolti, u"senza_linea": senza}
+            u"celle": cel, u"tolti": tolti, u"senza_linea": senza, u"avvisi": avvisi}
